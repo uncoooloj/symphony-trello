@@ -1,6 +1,8 @@
 defmodule SymphonyElixir.CoreTest do
   use SymphonyElixir.TestSupport
 
+  alias SymphonyElixir.Tracker.ProviderKind
+
   test "config defaults and validation checks" do
     write_workflow_file!(Workflow.workflow_file_path(),
       tracker_api_token: nil,
@@ -47,7 +49,7 @@ defmodule SymphonyElixir.CoreTest do
     )
 
     assert {:error, {:missing_provider_setting, provider, requirement}} = Config.validate!()
-    assert provider == SymphonyElixir.Tracker.ProviderKind.linear()
+    assert provider == ProviderKind.linear()
     assert requirement.key == :project_slug
     assert requirement.path == [:tracker, :linear, :project_slug]
 

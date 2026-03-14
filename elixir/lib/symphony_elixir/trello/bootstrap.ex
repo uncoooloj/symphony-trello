@@ -39,43 +39,25 @@ defmodule SymphonyElixir.Trello.Bootstrap do
   end
 
   defp ensure_lists(board_id) do
-    with {:ok, existing_lists} <- Client.get_board_lists(board_id) do
-      desired_lists = desired_lists()
+    case Client.get_board_lists(board_id) do
+      {:ok, existing_lists} ->
+        reduce_lists(board_id, existing_lists)
 
-      Enum.reduce_while(desired_lists, {:ok, %{}}, fn list_name, {:ok, acc} ->
-        existing =
-          Enum.find(existing_lists, fn list ->
-            normalize_string(list["name"]) == normalize_string(list_name)
-          end)
-
-        case existing || create_list(board_id, list_name) do
-          %{} = list ->
-            {:cont, {:ok, Map.put(acc, list_name, %{"id" => list["id"], "name" => list["name"]})}}
-
-          {:error, reason} ->
-            {:halt, {:error, {:trello_bootstrap_list_failed, list_name, reason}}}
-        end
-      end)
+      error ->
+        error
     end
   end
 
   defp ensure_custom_fields(board_id) do
-    with {:ok, existing_custom_fields} <- Client.get_board_custom_fields(board_id) do
-      Enum.reduce_while(@custom_field_specs, {:ok, %{}}, fn spec, {:ok, acc} ->
-        case ensure_custom_field(board_id, existing_custom_fields, spec) do
-          {:ok, field} ->
-            {:cont, {:ok, Map.put(acc, spec.key, field)}}
+    case Client.get_board_custom_fields(board_id) do
+      {:ok, existing_custom_fields} ->
+        reduce_custom_fields(board_id, existing_custom_fields)
 
-          {:error, reason} ->
-            {:halt, {:error, {:trello_bootstrap_custom_field_failed, spec.name, reason}}}
-        end
-      end)
-    else
       {:error, {:trello_api_status, 403, _body}} ->
         {:error, :custom_fields_unavailable}
 
-      other ->
-        other
+      error ->
+        error
     end
   end
 
@@ -86,9 +68,12 @@ defmodule SymphonyElixir.Trello.Bootstrap do
           custom_field["type"] == spec.type
       end)
 
-    with {:ok, field} <- create_custom_field_if_missing(board_id, field, spec),
-         {:ok, field} <- ensure_custom_field_options(field, spec[:options] || []) do
-      {:ok, field}
+    case create_custom_field_if_missing(board_id, field, spec) do
+      {:ok, ensured_field} ->
+        ensure_custom_field_options(ensured_field, spec[:options] || [])
+
+      {:error, reason} ->
+        {:error, reason}
     end
   end
 
@@ -122,26 +107,12 @@ defmodule SymphonyElixir.Trello.Bootstrap do
   defp ensure_custom_field_options(field, desired_options) do
     existing_options = Map.get(field, "options", [])
 
-    with :ok <-
-           Enum.reduce_while(desired_options, :ok, fn option, :ok ->
-             if Enum.any?(existing_options, fn existing ->
-                  normalize_string(get_in(existing, ["value", "text"])) == normalize_string(option)
-                end) do
-               {:cont, :ok}
-             else
-               case Client.add_custom_field_option(field["id"], %{
-                      "value" => %{"text" => option},
-                      "color" => "none"
-                    }) do
-                 {:ok, _option} ->
-                   {:cont, :ok}
+    case reduce_custom_field_options(field, existing_options, desired_options) do
+      :ok ->
+        refresh_custom_field(field)
 
-                 {:error, reason} ->
-                   {:halt, {:error, {:trello_bootstrap_custom_field_option_failed, option, reason}}}
-               end
-             end
-           end) do
-      refresh_custom_field(field)
+      {:error, reason} ->
+        {:error, reason}
     end
   end
 
@@ -157,20 +128,22 @@ defmodule SymphonyElixir.Trello.Bootstrap do
 
   defp ensure_webhook(%{token: token, board_id: board_id, webhook_callback_url: callback_url} = trello)
        when is_binary(callback_url) and callback_url != "" do
-    with {:ok, webhooks} <- Client.get_token_webhooks(token) do
-      case Enum.find(webhooks, fn webhook ->
-             webhook["idModel"] == board_id and webhook["callbackURL"] == callback_url
-           end) do
-        nil ->
-          Client.create_token_webhook(token, %{
-            idModel: board_id,
-            callbackURL: callback_url,
-            description: trello.webhook_description
-          })
+    case Client.get_token_webhooks(token) do
+      {:ok, webhooks} ->
+        case find_matching_webhook(webhooks, board_id, callback_url) do
+          nil ->
+            Client.create_token_webhook(token, %{
+              idModel: board_id,
+              callbackURL: callback_url,
+              description: trello.webhook_description
+            })
 
-        webhook ->
-          {:ok, webhook}
-      end
+          webhook ->
+            {:ok, webhook}
+        end
+
+      error ->
+        error
     end
   end
 
@@ -228,9 +201,72 @@ defmodule SymphonyElixir.Trello.Bootstrap do
 
   defp normalize_string(_value), do: nil
 
+  defp reduce_lists(board_id, existing_lists) do
+    Enum.reduce_while(desired_lists(), {:ok, %{}}, fn list_name, {:ok, acc} ->
+      case ensure_list(board_id, existing_lists, list_name) do
+        {:ok, list} ->
+          {:cont, {:ok, Map.put(acc, list_name, %{"id" => list["id"], "name" => list["name"]})}}
+
+        {:error, reason} ->
+          {:halt, {:error, {:trello_bootstrap_list_failed, list_name, reason}}}
+      end
+    end)
+  end
+
+  defp reduce_custom_fields(board_id, existing_custom_fields) do
+    Enum.reduce_while(@custom_field_specs, {:ok, %{}}, fn spec, {:ok, acc} ->
+      case ensure_custom_field(board_id, existing_custom_fields, spec) do
+        {:ok, field} ->
+          {:cont, {:ok, Map.put(acc, spec.key, field)}}
+
+        {:error, reason} ->
+          {:halt, {:error, {:trello_bootstrap_custom_field_failed, spec.name, reason}}}
+      end
+    end)
+  end
+
+  defp reduce_custom_field_options(field, existing_options, desired_options) do
+    Enum.reduce_while(desired_options, :ok, fn option, :ok ->
+      case ensure_custom_field_option(field, existing_options, option) do
+        :ok -> {:cont, :ok}
+        {:error, reason} -> {:halt, {:error, reason}}
+      end
+    end)
+  end
+
+  defp ensure_list(board_id, existing_lists, list_name) do
+    case Enum.find(existing_lists, &(normalize_string(&1["name"]) == normalize_string(list_name))) do
+      %{} = list -> {:ok, list}
+      nil -> create_list(board_id, list_name)
+    end
+  end
+
+  defp ensure_custom_field_option(field, existing_options, option) do
+    if Enum.any?(existing_options, &(normalize_string(get_in(&1, ["value", "text"])) == normalize_string(option))) do
+      :ok
+    else
+      case Client.add_custom_field_option(field["id"], %{
+             "value" => %{"text" => option},
+             "color" => "none"
+           }) do
+        {:ok, _option} ->
+          :ok
+
+        {:error, reason} ->
+          {:error, {:trello_bootstrap_custom_field_option_failed, option, reason}}
+      end
+    end
+  end
+
+  defp find_matching_webhook(webhooks, board_id, callback_url) do
+    Enum.find(webhooks, fn webhook ->
+      webhook["idModel"] == board_id and webhook["callbackURL"] == callback_url
+    end)
+  end
+
   defp create_list(board_id, list_name) do
     case Client.create_board_list(board_id, list_name) do
-      {:ok, created} -> created
+      {:ok, created} -> {:ok, created}
       {:error, reason} -> {:error, reason}
     end
   end

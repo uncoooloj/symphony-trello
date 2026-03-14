@@ -103,8 +103,6 @@ defmodule SymphonyElixir.Tracker.ProviderConfig do
   end
 
   defp format_path(path) do
-    path
-    |> Enum.map(&Atom.to_string/1)
-    |> Enum.join(".")
+    Enum.map_join(path, ".", &Atom.to_string/1)
   end
 end

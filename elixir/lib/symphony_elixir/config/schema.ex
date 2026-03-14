@@ -123,6 +123,18 @@ defmodule SymphonyElixir.Config.Schema do
         import Ecto.Changeset
 
         @primary_key false
+        @cast_fields [
+          :repo,
+          :priority,
+          :task_type,
+          :complexity,
+          :execution_mode,
+          :base_branch,
+          :owner_team,
+          :pr_url,
+          :run_id,
+          :last_status
+        ]
 
         embedded_schema do
           field(:repo, :string, default: "Repo")
@@ -139,12 +151,7 @@ defmodule SymphonyElixir.Config.Schema do
 
         @spec changeset(%__MODULE__{}, map()) :: Ecto.Changeset.t()
         def changeset(schema, attrs) do
-          cast(
-            schema,
-            attrs,
-            [:repo, :priority, :task_type, :complexity, :execution_mode, :base_branch, :owner_team, :pr_url, :run_id, :last_status],
-            empty_values: []
-          )
+          cast(schema, attrs, @cast_fields, empty_values: [])
         end
       end
 
@@ -163,7 +170,11 @@ defmodule SymphonyElixir.Config.Schema do
       @spec changeset(%__MODULE__{}, map()) :: Ecto.Changeset.t()
       def changeset(schema, attrs) do
         schema
-        |> cast(attrs, [:api_key, :app_secret, :token, :board_id, :member, :webhook_callback_url, :webhook_description], empty_values: [])
+        |> cast(
+          attrs,
+          [:api_key, :app_secret, :token, :board_id, :member, :webhook_callback_url, :webhook_description],
+          empty_values: []
+        )
         |> cast_embed(:lists, with: &Lists.changeset/2)
         |> cast_embed(:fields, with: &Fields.changeset/2)
       end
@@ -630,81 +641,20 @@ defmodule SymphonyElixir.Config.Schema do
     provider = tracker.provider || tracker.kind || ProviderKind.linear()
     provider_kind = normalize_provider_value(provider)
     provider_name = normalize_provider_setting(provider)
+    routing = finalize_routing(tracker)
+    linear = finalize_linear(tracker)
+    trello = finalize_trello(tracker)
 
-    routing = %{
-      tracker.routing
-      | assignee:
-          resolve_secret_setting(
-            tracker.routing.assignee || tracker.assignee,
-            System.get_env("LINEAR_ASSIGNEE")
-          )
-    }
-
-    linear = %{
-      tracker.linear
-      | endpoint: tracker.linear.endpoint || tracker.endpoint || LinearConstants.graphql_endpoint(),
-        api_key: resolve_secret_setting(tracker.linear.api_key || tracker.api_key, System.get_env("LINEAR_API_KEY")),
-        project_slug: normalize_secret_value(tracker.linear.project_slug || tracker.project_slug),
-        active_states: tracker.linear.active_states,
-        terminal_states: tracker.linear.terminal_states
-    }
-
-    trello = %{
-      tracker.trello
-      | api_key: resolve_secret_setting(tracker.trello.api_key || tracker.api_key, System.get_env("TRELLO_API_KEY")),
-        app_secret:
-          resolve_secret_setting(
-            tracker.trello.app_secret || tracker.app_secret,
-            System.get_env("TRELLO_APP_SECRET")
-          ),
-        token: resolve_secret_setting(tracker.trello.token || tracker.token, System.get_env("TRELLO_TOKEN")),
-        board_id:
-          resolve_secret_setting(
-            tracker.trello.board_id || tracker.board_id,
-            System.get_env("TRELLO_BOARD_ID")
-          ),
-        member:
-          resolve_secret_setting(
-            tracker.trello.member || tracker.member,
-            System.get_env("TRELLO_MEMBER")
-          ),
-        webhook_callback_url:
-          resolve_secret_setting(
-            tracker.trello.webhook_callback_url,
-            System.get_env("TRELLO_WEBHOOK_CALLBACK_URL")
-          ),
-        webhook_description: normalize_secret_value(tracker.trello.webhook_description) || tracker.trello.webhook_description
-    }
-
-    {endpoint, api_key, project_slug, board_id, token, member, active_states, terminal_states} =
-      case provider_kind do
-        @trello_provider ->
-          {
-            nil,
-            trello.api_key,
-            nil,
-            trello.board_id,
-            trello.token,
-            trello.member,
-            Enum.filter([trello.lists.ready, trello.lists.running], &is_binary/1),
-            Enum.filter([trello.lists.done, trello.lists.failed], &is_binary/1)
-          }
-
-        @memory_provider ->
-          {nil, nil, nil, nil, nil, nil, [], []}
-
-        _ ->
-          {
-            linear.endpoint,
-            linear.api_key,
-            linear.project_slug,
-            nil,
-            nil,
-            routing.assignee,
-            linear.active_states,
-            linear.terminal_states
-          }
-      end
+    %{
+      endpoint: endpoint,
+      api_key: api_key,
+      project_slug: project_slug,
+      board_id: board_id,
+      token: token,
+      member: member,
+      active_states: active_states,
+      terminal_states: terminal_states
+    } = provider_projection(provider_kind, routing, linear, trello)
 
     %{
       tracker
@@ -722,6 +672,88 @@ defmodule SymphonyElixir.Config.Schema do
         routing: routing,
         linear: linear,
         trello: trello
+    }
+  end
+
+  defp finalize_routing(tracker) do
+    %{
+      tracker.routing
+      | assignee:
+          resolve_secret_setting(
+            tracker.routing.assignee || tracker.assignee,
+            System.get_env("LINEAR_ASSIGNEE")
+          )
+    }
+  end
+
+  defp finalize_linear(tracker) do
+    %{
+      tracker.linear
+      | endpoint: tracker.linear.endpoint || tracker.endpoint || LinearConstants.graphql_endpoint(),
+        api_key: resolve_secret_setting(tracker.linear.api_key || tracker.api_key, System.get_env("LINEAR_API_KEY")),
+        project_slug: normalize_secret_value(tracker.linear.project_slug || tracker.project_slug),
+        active_states: tracker.linear.active_states,
+        terminal_states: tracker.linear.terminal_states
+    }
+  end
+
+  defp finalize_trello(tracker) do
+    %{
+      tracker.trello
+      | api_key: resolve_secret_setting(tracker.trello.api_key || tracker.api_key, System.get_env("TRELLO_API_KEY")),
+        app_secret:
+          resolve_secret_setting(
+            tracker.trello.app_secret || tracker.app_secret,
+            System.get_env("TRELLO_APP_SECRET")
+          ),
+        token: resolve_secret_setting(tracker.trello.token || tracker.token, System.get_env("TRELLO_TOKEN")),
+        board_id: resolve_secret_setting(tracker.trello.board_id || tracker.board_id, System.get_env("TRELLO_BOARD_ID")),
+        member: resolve_secret_setting(tracker.trello.member || tracker.member, System.get_env("TRELLO_MEMBER")),
+        webhook_callback_url:
+          resolve_secret_setting(
+            tracker.trello.webhook_callback_url,
+            System.get_env("TRELLO_WEBHOOK_CALLBACK_URL")
+          ),
+        webhook_description: normalize_secret_value(tracker.trello.webhook_description) || tracker.trello.webhook_description
+    }
+  end
+
+  defp provider_projection(@trello_provider, _routing, _linear, trello) do
+    %{
+      endpoint: nil,
+      api_key: trello.api_key,
+      project_slug: nil,
+      board_id: trello.board_id,
+      token: trello.token,
+      member: trello.member,
+      active_states: Enum.filter([trello.lists.ready, trello.lists.running], &is_binary/1),
+      terminal_states: Enum.filter([trello.lists.done, trello.lists.failed], &is_binary/1)
+    }
+  end
+
+  defp provider_projection(@memory_provider, _routing, _linear, _trello) do
+    %{
+      endpoint: nil,
+      api_key: nil,
+      project_slug: nil,
+      board_id: nil,
+      token: nil,
+      member: nil,
+      active_states: [],
+      terminal_states: []
+    }
+  end
+
+  defp provider_projection(_provider_kind, routing, linear, _trello) do
+    %{
+      endpoint: linear.endpoint,
+      api_key: linear.api_key,
+      project_slug: linear.project_slug,
+      board_id: nil,
+      token: nil,
+      member: routing.assignee,
+      active_states: linear.active_states,
+      terminal_states: linear.terminal_states
     }
   end
 

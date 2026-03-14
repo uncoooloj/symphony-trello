@@ -94,26 +94,26 @@ defmodule SymphonyElixir.Tracker do
 
   @spec project_url() :: String.t() | nil
   def project_url do
-    settings = Config.settings!().tracker
+    Config.settings!().tracker
+    |> project_url_for_provider(Config.tracker_provider())
+  end
 
-    case Config.tracker_provider() do
-      @linear_provider ->
-        case settings.linear.project_slug do
-          project_slug when is_binary(project_slug) and project_slug != "" ->
-            LinearConstants.project_issues_url(project_slug)
-
-          _ ->
-            nil
-        end
-
-      @trello_provider ->
-        case SymphonyElixir.Trello.Provider.board_context() do
-          {:ok, %{board_url: board_url}} when is_binary(board_url) and board_url != "" -> board_url
-          _ -> nil
-        end
+  defp project_url_for_provider(settings, @linear_provider) do
+    case settings.linear.project_slug do
+      project_slug when is_binary(project_slug) and project_slug != "" ->
+        LinearConstants.project_issues_url(project_slug)
 
       _ ->
         nil
     end
   end
+
+  defp project_url_for_provider(_settings, @trello_provider) do
+    case SymphonyElixir.Trello.Provider.board_context() do
+      {:ok, %{board_url: board_url}} when is_binary(board_url) and board_url != "" -> board_url
+      _ -> nil
+    end
+  end
+
+  defp project_url_for_provider(_settings, _provider), do: nil
 end

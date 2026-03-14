@@ -65,19 +65,18 @@ defmodule SymphonyElixir.Trello.Provider do
 
   @spec fetch_item_states_by_ids([String.t()]) :: {:ok, [WorkItem.t()]} | {:error, term()}
   def fetch_item_states_by_ids(item_ids) when is_list(item_ids) do
-    with {:ok, context} <- board_context() do
-      items =
-        item_ids
-        |> Enum.uniq()
-        |> Enum.map(fn item_id ->
-          case Client.get_card(item_id) do
-            {:ok, card} -> normalize_card(card, context)
-            _ -> nil
-          end
-        end)
-        |> Enum.reject(&is_nil/1)
+    case board_context() do
+      {:ok, context} ->
+        items =
+          item_ids
+          |> Enum.uniq()
+          |> Enum.map(&fetch_item_state(&1, context))
+          |> Enum.reject(&is_nil/1)
 
-      {:ok, items}
+        {:ok, items}
+
+      error ->
+        error
     end
   end
 
@@ -133,17 +132,7 @@ defmodule SymphonyElixir.Trello.Provider do
     comment_body = ensure_workpad_marker(body, marker)
 
     with {:ok, existing_comment_id} <- existing_workpad_comment_id(item_id, marker) do
-      case existing_comment_id do
-        nil ->
-          with {:ok, action} <- Client.add_comment(item_id, comment_body) do
-            {:ok, %{"itemId" => item_id, "commentId" => action["id"], "body" => comment_body}}
-          end
-
-        action_id ->
-          with {:ok, _action} <- Client.update_comment(item_id, action_id, comment_body) do
-            {:ok, %{"itemId" => item_id, "commentId" => action_id, "body" => comment_body}}
-          end
-      end
+      upsert_workpad_comment(item_id, existing_comment_id, comment_body)
     end
   end
 
@@ -281,19 +270,9 @@ defmodule SymphonyElixir.Trello.Provider do
 
     case field do
       %{"id" => field_id} ->
-        case Enum.find(custom_field_items, &(&1["idCustomField"] == field_id)) do
-          %{"idValue" => option_id} when is_binary(option_id) ->
-            field
-            |> custom_field_options()
-            |> Enum.find(&(&1["id"] == option_id))
-            |> then(fn
-              %{"value" => %{"text" => option_text}} -> Map.get(@priority_ranks, normalize_string(option_text))
-              _ -> nil
-            end)
-
-          _ ->
-            nil
-        end
+        custom_field_items
+        |> Enum.find(&(&1["idCustomField"] == field_id))
+        |> priority_from_custom_field_item(field)
 
       _ ->
         nil
@@ -450,6 +429,40 @@ defmodule SymphonyElixir.Trello.Provider do
   end
 
   defp normalize_string(_value), do: nil
+
+  defp fetch_item_state(item_id, context) do
+    case Client.get_card(item_id) do
+      {:ok, card} -> normalize_card(card, context)
+      _ -> nil
+    end
+  end
+
+  defp upsert_workpad_comment(item_id, nil, comment_body) do
+    with {:ok, action} <- Client.add_comment(item_id, comment_body) do
+      {:ok, %{"itemId" => item_id, "commentId" => action["id"], "body" => comment_body}}
+    end
+  end
+
+  defp upsert_workpad_comment(item_id, action_id, comment_body) do
+    with {:ok, _action} <- Client.update_comment(item_id, action_id, comment_body) do
+      {:ok, %{"itemId" => item_id, "commentId" => action_id, "body" => comment_body}}
+    end
+  end
+
+  defp priority_from_custom_field_item(%{"idValue" => option_id}, field) when is_binary(option_id) do
+    field
+    |> custom_field_options()
+    |> Enum.find(&(&1["id"] == option_id))
+    |> priority_from_option()
+  end
+
+  defp priority_from_custom_field_item(_custom_field_item, _field), do: nil
+
+  defp priority_from_option(%{"value" => %{"text" => option_text}}) do
+    Map.get(@priority_ranks, normalize_string(option_text))
+  end
+
+  defp priority_from_option(_option), do: nil
 
   defp slug(nil), do: "task"
 

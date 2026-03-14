@@ -10,6 +10,16 @@ defmodule SymphonyElixir.Tracker.WorkItem do
 
   @provider_kinds ProviderKind.all()
   @canonical_statuses [:queued, :running, :awaiting_review, :blocked, :failed, :done]
+  @canonical_status_aliases %{
+    "queued" => :queued,
+    "running" => :running,
+    "awaiting_review" => :awaiting_review,
+    "awaiting-review" => :awaiting_review,
+    "awaiting review" => :awaiting_review,
+    "blocked" => :blocked,
+    "failed" => :failed,
+    "done" => :done
+  }
 
   defstruct [
     :provider,
@@ -70,16 +80,10 @@ defmodule SymphonyElixir.Tracker.WorkItem do
     value
     |> String.trim()
     |> String.downcase()
+    |> then(&Map.fetch(@canonical_status_aliases, &1))
     |> case do
-      "queued" -> {:ok, :queued}
-      "running" -> {:ok, :running}
-      "awaiting_review" -> {:ok, :awaiting_review}
-      "awaiting-review" -> {:ok, :awaiting_review}
-      "awaiting review" -> {:ok, :awaiting_review}
-      "blocked" -> {:ok, :blocked}
-      "failed" -> {:ok, :failed}
-      "done" -> {:ok, :done}
-      _ -> :error
+      {:ok, status} -> {:ok, status}
+      :error -> :error
     end
   end
 

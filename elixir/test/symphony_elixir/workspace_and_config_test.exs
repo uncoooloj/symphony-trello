@@ -5,6 +5,7 @@ defmodule SymphonyElixir.WorkspaceAndConfigTest do
   alias SymphonyElixir.Config.Schema.{Codex, StringOrMap}
   alias SymphonyElixir.Linear.Client
   alias SymphonyElixir.Linear.Constants, as: LinearConstants
+  alias SymphonyElixir.Tracker.ProviderKind
 
   test "workspace bootstrap can be implemented in after_create hook" do
     test_root =
@@ -1192,7 +1193,7 @@ defmodule SymphonyElixir.WorkspaceAndConfigTest do
     WorkflowStore.force_reload()
 
     assert {:error, {:missing_provider_setting, provider, requirement}} = Config.validate!()
-    assert provider == SymphonyElixir.Tracker.ProviderKind.trello()
+    assert provider == ProviderKind.trello()
     assert requirement.key == :app_secret
     assert requirement.reason == "when Trello webhook acceleration is enabled"
   end
