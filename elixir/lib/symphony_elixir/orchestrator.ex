@@ -1,6 +1,6 @@
 defmodule SymphonyElixir.Orchestrator do
   @moduledoc """
-  Polls Linear and dispatches repository copies to Codex-backed workers.
+  Polls the configured tracker provider and dispatches repository copies to Codex-backed workers.
   """
 
   use GenServer
@@ -8,7 +8,7 @@ defmodule SymphonyElixir.Orchestrator do
   import Bitwise, only: [<<<: 2]
 
   alias SymphonyElixir.{AgentRunner, Config, StatusDashboard, Tracker, Workspace}
-  alias SymphonyElixir.Linear.Issue
+  alias SymphonyElixir.Tracker.WorkItem, as: Issue
 
   @continuation_retry_delay_ms 1_000
   @failure_retry_base_ms 10_000
@@ -225,18 +225,10 @@ defmodule SymphonyElixir.Orchestrator do
     state = reconcile_running_issues(state)
 
     with :ok <- Config.validate!(),
-         {:ok, issues} <- Tracker.fetch_candidate_issues(),
+         {:ok, issues} <- Tracker.fetch_candidate_items(),
          true <- available_slots(state) > 0 do
       choose_issues(issues, state)
     else
-      {:error, :missing_linear_api_token} ->
-        Logger.error("Linear API token missing in WORKFLOW.md")
-        state
-
-      {:error, :missing_linear_project_slug} ->
-        Logger.error("Linear project slug missing in WORKFLOW.md")
-        state
-
       {:error, :missing_tracker_kind} ->
         Logger.error("Tracker kind missing in WORKFLOW.md")
 
@@ -244,6 +236,11 @@ defmodule SymphonyElixir.Orchestrator do
 
       {:error, {:unsupported_tracker_kind, kind}} ->
         Logger.error("Unsupported tracker kind in WORKFLOW.md: #{inspect(kind)}")
+
+        state
+
+      {:error, {:missing_provider_setting, _provider, _requirement} = reason} ->
+        Logger.error(Config.format_error(reason))
 
         state
 
@@ -264,7 +261,7 @@ defmodule SymphonyElixir.Orchestrator do
         state
 
       {:error, reason} ->
-        Logger.error("Failed to fetch from Linear: #{inspect(reason)}")
+        Logger.error("Failed to fetch from tracker provider: #{inspect(reason)}")
         state
 
       false ->
@@ -279,7 +276,7 @@ defmodule SymphonyElixir.Orchestrator do
     if running_ids == [] do
       state
     else
-      case Tracker.fetch_issue_states_by_ids(running_ids) do
+      case Tracker.fetch_item_states_by_ids(running_ids) do
         {:ok, issues} ->
           issues
           |> reconcile_running_issue_states(
@@ -346,8 +343,8 @@ defmodule SymphonyElixir.Orchestrator do
 
   defp reconcile_issue_state(%Issue{} = issue, state, active_states, terminal_states) do
     cond do
-      terminal_issue_state?(issue.state, terminal_states) ->
-        Logger.info("Issue moved to terminal state: #{issue_context(issue)} state=#{issue.state}; stopping active agent")
+      terminal_issue?(issue, terminal_states) ->
+        Logger.info("Issue moved to terminal state: #{issue_context(issue)} state=#{issue.external_state}; stopping active agent")
 
         terminate_running_issue(state, issue.id, true)
 
@@ -356,11 +353,11 @@ defmodule SymphonyElixir.Orchestrator do
 
         terminate_running_issue(state, issue.id, false)
 
-      active_issue_state?(issue.state, active_states) ->
+      active_issue?(issue, active_states) ->
         refresh_running_issue_state(state, issue)
 
       true ->
-        Logger.info("Issue moved to non-active state: #{issue_context(issue)} state=#{issue.state}; stopping active agent")
+        Logger.info("Issue moved to non-active state: #{issue_context(issue)} state=#{issue.external_state}; stopping active agent")
 
         terminate_running_issue(state, issue.id, false)
     end
@@ -558,7 +555,7 @@ defmodule SymphonyElixir.Orchestrator do
          terminal_states
        ) do
     candidate_issue?(issue, active_states, terminal_states) and
-      !todo_issue_blocked_by_non_terminal?(issue, terminal_states) and
+      !queued_item_blocked_by_non_terminal?(issue, terminal_states) and
       !MapSet.member?(claimed, issue.id) and
       !Map.has_key?(running, issue.id) and
       available_slots(state) > 0 and
@@ -568,10 +565,16 @@ defmodule SymphonyElixir.Orchestrator do
 
   defp should_dispatch_issue?(_issue, _state, _active_states, _terminal_states), do: false
 
-  defp state_slots_available?(%Issue{state: issue_state}, running) when is_map(running) do
-    limit = Config.max_concurrent_agents_for_state(issue_state)
-    used = running_issue_count_for_state(running, issue_state)
-    limit > used
+  defp state_slots_available?(%Issue{} = issue, running) when is_map(running) do
+    case issue_state_name(issue) do
+      state_name when is_binary(state_name) ->
+        limit = Config.max_concurrent_agents_for_state(state_name)
+        used = running_issue_count_for_state(running, state_name)
+        limit > used
+
+      _ ->
+        false
+    end
   end
 
   defp state_slots_available?(_issue, _running), do: false
@@ -579,29 +582,28 @@ defmodule SymphonyElixir.Orchestrator do
   defp running_issue_count_for_state(running, issue_state) when is_map(running) do
     normalized_state = normalize_issue_state(issue_state)
 
-    Enum.count(running, fn
-      {_id, %{issue: %Issue{state: state_name}}} ->
-        normalize_issue_state(state_name) == normalized_state
+    if is_binary(normalized_state) do
+      Enum.count(running, fn
+        {_id, %{issue: %Issue{} = issue}} ->
+          normalize_issue_state(issue_state_name(issue)) == normalized_state
 
-      _ ->
-        false
-    end)
+        _ ->
+          false
+      end)
+    else
+      0
+    end
   end
 
   defp candidate_issue?(
-         %Issue{
-           id: id,
-           identifier: identifier,
-           title: title,
-           state: state_name
-         } = issue,
+         %Issue{id: id, identifier: identifier, title: title} = issue,
          active_states,
          terminal_states
        )
-       when is_binary(id) and is_binary(identifier) and is_binary(title) and is_binary(state_name) do
+       when is_binary(id) and is_binary(identifier) and is_binary(title) do
     issue_routable_to_worker?(issue) and
-      active_issue_state?(state_name, active_states) and
-      !terminal_issue_state?(state_name, terminal_states)
+      active_issue?(issue, active_states) and
+      !terminal_issue?(issue, terminal_states)
   end
 
   defp candidate_issue?(_issue, _active_states, _terminal_states), do: false
@@ -612,22 +614,21 @@ defmodule SymphonyElixir.Orchestrator do
 
   defp issue_routable_to_worker?(_issue), do: true
 
-  defp todo_issue_blocked_by_non_terminal?(
-         %Issue{state: issue_state, blocked_by: blockers},
-         terminal_states
-       )
-       when is_binary(issue_state) and is_list(blockers) do
-    normalize_issue_state(issue_state) == "todo" and
-      Enum.any?(blockers, fn
+  defp queued_item_blocked_by_non_terminal?(%Issue{} = issue, terminal_states) do
+    if Issue.queued?(issue) do
+      Enum.any?(issue.blocked_by, fn
         %{state: blocker_state} when is_binary(blocker_state) ->
           !terminal_issue_state?(blocker_state, terminal_states)
 
         _ ->
           true
       end)
+    else
+      false
+    end
   end
 
-  defp todo_issue_blocked_by_non_terminal?(_issue, _terminal_states), do: false
+  defp queued_item_blocked_by_non_terminal?(_issue, _terminal_states), do: false
 
   defp terminal_issue_state?(state_name, terminal_states) when is_binary(state_name) do
     MapSet.member?(terminal_states, normalize_issue_state(state_name))
@@ -635,12 +636,38 @@ defmodule SymphonyElixir.Orchestrator do
 
   defp terminal_issue_state?(_state_name, _terminal_states), do: false
 
+  defp terminal_issue?(%Issue{} = issue, terminal_states) do
+    case issue_state_name(issue) do
+      state_name when is_binary(state_name) -> terminal_issue_state?(state_name, terminal_states)
+      _ -> Issue.terminal?(issue)
+    end
+  end
+
   defp active_issue_state?(state_name, active_states) when is_binary(state_name) do
     MapSet.member?(active_states, normalize_issue_state(state_name))
   end
 
+  defp active_issue?(%Issue{} = issue, active_states) do
+    case issue_state_name(issue) do
+      state_name when is_binary(state_name) -> active_issue_state?(state_name, active_states)
+      _ -> Issue.active?(issue)
+    end
+  end
+
   defp normalize_issue_state(state_name) when is_binary(state_name) do
     String.downcase(String.trim(state_name))
+  end
+
+  defp normalize_issue_state(_state_name), do: nil
+
+  defp issue_state_name(%Issue{external_state: external_state, state: state}) do
+    case external_state do
+      value when is_binary(value) ->
+        if String.trim(value) == "", do: state, else: value
+
+      _ ->
+        state
+    end
   end
 
   defp terminal_state_set do
@@ -658,7 +685,7 @@ defmodule SymphonyElixir.Orchestrator do
   end
 
   defp dispatch_issue(%State{} = state, issue, attempt \\ nil, preferred_worker_host \\ nil) do
-    case revalidate_issue_for_dispatch(issue, &Tracker.fetch_issue_states_by_ids/1, terminal_state_set()) do
+    case revalidate_issue_for_dispatch(issue, &Tracker.fetch_item_states_by_ids/1, terminal_state_set()) do
       {:ok, %Issue{} = refreshed_issue} ->
         do_dispatch_issue(state, refreshed_issue, attempt, preferred_worker_host)
 
@@ -667,7 +694,7 @@ defmodule SymphonyElixir.Orchestrator do
         state
 
       {:skip, %Issue{} = refreshed_issue} ->
-        Logger.info("Skipping stale dispatch after issue refresh: #{issue_context(refreshed_issue)} state=#{inspect(refreshed_issue.state)} blocked_by=#{length(refreshed_issue.blocked_by)}")
+        Logger.info("Skipping stale dispatch after issue refresh: #{issue_context(refreshed_issue)} state=#{inspect(refreshed_issue.external_state)} blocked_by=#{length(refreshed_issue.blocked_by)}")
 
         state
 
@@ -827,7 +854,7 @@ defmodule SymphonyElixir.Orchestrator do
   end
 
   defp handle_retry_issue(%State{} = state, issue_id, attempt, metadata) do
-    case Tracker.fetch_candidate_issues() do
+    case Tracker.fetch_candidate_items() do
       {:ok, issues} ->
         issues
         |> find_issue_by_id(issue_id)
@@ -850,8 +877,8 @@ defmodule SymphonyElixir.Orchestrator do
     terminal_states = terminal_state_set()
 
     cond do
-      terminal_issue_state?(issue.state, terminal_states) ->
-        Logger.info("Issue state is terminal: issue_id=#{issue_id} issue_identifier=#{issue.identifier} state=#{issue.state}; removing associated workspace")
+      Issue.terminal?(issue) ->
+        Logger.info("Issue state is terminal: issue_id=#{issue_id} issue_identifier=#{issue.identifier} state=#{issue.external_state}; removing associated workspace")
 
         cleanup_issue_workspace(issue.identifier, metadata[:worker_host])
         {:noreply, release_issue_claim(state, issue_id)}
@@ -880,7 +907,7 @@ defmodule SymphonyElixir.Orchestrator do
   defp cleanup_issue_workspace(_identifier, _worker_host), do: :ok
 
   defp run_terminal_workspace_cleanup do
-    case Tracker.fetch_issues_by_states(Config.settings!().tracker.terminal_states) do
+    case Tracker.fetch_items_by_external_states(Config.settings!().tracker.terminal_states) do
       {:ok, issues} ->
         issues
         |> Enum.each(fn
@@ -1109,7 +1136,7 @@ defmodule SymphonyElixir.Orchestrator do
         %{
           issue_id: issue_id,
           identifier: metadata.identifier,
-          state: metadata.issue.state,
+          state: metadata.issue.external_state,
           worker_host: Map.get(metadata, :worker_host),
           workspace_path: Map.get(metadata, :workspace_path),
           session_id: metadata.session_id,
@@ -1305,7 +1332,7 @@ defmodule SymphonyElixir.Orchestrator do
 
   defp retry_candidate_issue?(%Issue{} = issue, terminal_states) do
     candidate_issue?(issue, active_state_set(), terminal_states) and
-      !todo_issue_blocked_by_non_terminal?(issue, terminal_states)
+      !queued_item_blocked_by_non_terminal?(issue, terminal_states)
   end
 
   defp dispatch_slots_available?(%Issue{} = issue, %State{} = state) do

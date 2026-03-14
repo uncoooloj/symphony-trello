@@ -4,10 +4,13 @@ defmodule SymphonyElixir.Config do
   """
 
   alias SymphonyElixir.Config.Schema
+  alias SymphonyElixir.Tracker.ProviderConfig
+  alias SymphonyElixir.Tracker.ProviderKind
+  alias SymphonyElixir.Tracker.WorkItem
   alias SymphonyElixir.Workflow
 
   @default_prompt_template """
-  You are working on a Linear issue.
+  You are working on a tracker task.
 
   Identifier: {{ issue.identifier }}
   Title: {{ issue.title }}
@@ -44,7 +47,20 @@ defmodule SymphonyElixir.Config do
         settings
 
       {:error, reason} ->
-        raise ArgumentError, message: format_config_error(reason)
+        raise ArgumentError, message: format_error(reason)
+    end
+  end
+
+  @spec format_error(term()) :: String.t()
+  def format_error(reason), do: format_config_error(reason)
+
+  @spec tracker_provider() :: WorkItem.provider_kind()
+  def tracker_provider do
+    settings!().tracker.provider
+    |> Schema.parse_provider_kind()
+    |> case do
+      {:ok, provider} -> provider
+      :error -> ProviderKind.linear()
     end
   end
 
@@ -115,18 +131,23 @@ defmodule SymphonyElixir.Config do
   end
 
   defp validate_semantics(settings) do
+    raw_provider = settings.tracker.provider || settings.tracker.kind
+
+    provider =
+      case Schema.parse_provider_kind(raw_provider) do
+        {:ok, parsed_provider} -> parsed_provider
+        :error -> nil
+      end
+
     cond do
-      is_nil(settings.tracker.kind) ->
+      is_nil(raw_provider) ->
         {:error, :missing_tracker_kind}
 
-      settings.tracker.kind not in ["linear", "memory"] ->
-        {:error, {:unsupported_tracker_kind, settings.tracker.kind}}
+      is_nil(provider) ->
+        {:error, {:unsupported_tracker_kind, raw_provider}}
 
-      settings.tracker.kind == "linear" and not is_binary(settings.tracker.api_key) ->
-        {:error, :missing_linear_api_token}
-
-      settings.tracker.kind == "linear" and not is_binary(settings.tracker.project_slug) ->
-        {:error, :missing_linear_project_slug}
+      requirement = ProviderConfig.missing_requirement(provider, settings) ->
+        {:error, {:missing_provider_setting, provider, requirement}}
 
       true ->
         :ok
@@ -146,6 +167,9 @@ defmodule SymphonyElixir.Config do
 
       :workflow_front_matter_not_a_map ->
         "Failed to parse WORKFLOW.md: workflow front matter must decode to a map"
+
+      {:missing_provider_setting, provider, requirement} ->
+        ProviderConfig.format_missing_requirement(provider, requirement)
 
       other ->
         "Invalid WORKFLOW.md config: #{inspect(other)}"

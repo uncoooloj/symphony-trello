@@ -1,24 +1,28 @@
 defmodule SymphonyElixir.PromptBuilder do
   @moduledoc """
-  Builds agent prompts from Linear issue data.
+  Builds agent prompts from provider-normalized work item data.
   """
 
   alias SymphonyElixir.{Config, Workflow}
+  alias SymphonyElixir.Tracker.WorkItem
 
   @render_opts [strict_variables: true, strict_filters: true]
 
-  @spec build_prompt(SymphonyElixir.Linear.Issue.t(), keyword()) :: String.t()
-  def build_prompt(issue, opts \\ []) do
+  @spec build_prompt(WorkItem.t(), keyword()) :: String.t()
+  def build_prompt(task, opts \\ []) do
     template =
       Workflow.current()
       |> prompt_template!()
       |> parse_template!()
 
+    task_payload = task |> Map.from_struct() |> normalize_task_payload() |> to_solid_map()
+
     template
     |> Solid.render!(
       %{
         "attempt" => Keyword.get(opts, :attempt),
-        "issue" => issue |> Map.from_struct() |> to_solid_map()
+        "task" => task_payload,
+        "issue" => task_payload
       },
       @render_opts
     )
@@ -53,6 +57,15 @@ defmodule SymphonyElixir.PromptBuilder do
   defp to_solid_value(value) when is_map(value), do: to_solid_map(value)
   defp to_solid_value(value) when is_list(value), do: Enum.map(value, &to_solid_value/1)
   defp to_solid_value(value), do: value
+
+  defp normalize_task_payload(task_payload) when is_map(task_payload) do
+    external_state = Map.get(task_payload, :external_state) || Map.get(task_payload, :state)
+    state = Map.get(task_payload, :state) || Map.get(task_payload, :external_state)
+
+    task_payload
+    |> Map.put(:external_state, external_state)
+    |> Map.put(:state, state)
+  end
 
   defp default_prompt(prompt) when is_binary(prompt) do
     if String.trim(prompt) == "" do

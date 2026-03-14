@@ -4,7 +4,9 @@ defmodule SymphonyElixir.Linear.Client do
   """
 
   require Logger
-  alias SymphonyElixir.{Config, Linear.Issue}
+  alias SymphonyElixir.Config
+  alias SymphonyElixir.Tracker.ProviderKind
+  alias SymphonyElixir.Tracker.WorkItem, as: Issue
 
   @issue_page_size 50
   @max_error_body_log_bytes 1_000
@@ -447,14 +449,18 @@ defmodule SymphonyElixir.Linear.Client do
 
   defp normalize_issue(issue, assignee_filter) when is_map(issue) do
     assignee = issue["assignee"]
+    state_name = get_in(issue, ["state", "name"])
 
     %Issue{
+      provider: ProviderKind.linear(),
       id: issue["id"],
       identifier: issue["identifier"],
       title: issue["title"],
       description: issue["description"],
       priority: parse_priority(issue["priority"]),
-      state: get_in(issue, ["state", "name"]),
+      external_state: state_name,
+      canonical_status: canonical_status(state_name),
+      state: state_name,
       branch_name: issue["branchName"],
       url: issue["url"],
       assignee_id: assignee_field(assignee, "id"),
@@ -462,7 +468,10 @@ defmodule SymphonyElixir.Linear.Client do
       labels: extract_labels(issue),
       assigned_to_worker: assigned_to_worker?(assignee, assignee_filter),
       created_at: parse_datetime(issue["createdAt"]),
-      updated_at: parse_datetime(issue["updatedAt"])
+      updated_at: parse_datetime(issue["updatedAt"]),
+      tracker_meta: %{
+        "project_slug" => Config.settings!().tracker.linear.project_slug
+      }
     }
   end
 
@@ -583,4 +592,44 @@ defmodule SymphonyElixir.Linear.Client do
 
   defp parse_priority(priority) when is_integer(priority), do: priority
   defp parse_priority(_priority), do: nil
+
+  defp canonical_status(state_name) when is_binary(state_name) do
+    normalized_state = state_name |> String.trim() |> String.downcase()
+    tracker = Config.settings!().tracker
+
+    terminal_states =
+      tracker.linear.terminal_states
+      |> Enum.map(&String.downcase(String.trim(&1)))
+      |> MapSet.new()
+
+    active_states =
+      tracker.linear.active_states
+      |> Enum.map(&String.downcase(String.trim(&1)))
+      |> MapSet.new()
+
+    cond do
+      MapSet.member?(terminal_states, normalized_state) ->
+        :done
+
+      normalized_state in ["human review", "review"] ->
+        :awaiting_review
+
+      normalized_state == "blocked" ->
+        :blocked
+
+      normalized_state == "failed" ->
+        :failed
+
+      MapSet.member?(active_states, normalized_state) and normalized_state in ["todo", "backlog"] ->
+        :queued
+
+      MapSet.member?(active_states, normalized_state) ->
+        :running
+
+      true ->
+        :running
+    end
+  end
+
+  defp canonical_status(_state_name), do: :running
 end

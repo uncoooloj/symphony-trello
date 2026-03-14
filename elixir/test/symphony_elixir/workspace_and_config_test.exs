@@ -4,6 +4,8 @@ defmodule SymphonyElixir.WorkspaceAndConfigTest do
   alias SymphonyElixir.Config.Schema
   alias SymphonyElixir.Config.Schema.{Codex, StringOrMap}
   alias SymphonyElixir.Linear.Client
+  alias SymphonyElixir.Linear.Constants, as: LinearConstants
+  alias SymphonyElixir.Tracker.ProviderKind
 
   test "workspace bootstrap can be implemented in after_create hook" do
     test_root =
@@ -738,7 +740,7 @@ defmodule SymphonyElixir.WorkspaceAndConfigTest do
     )
 
     config = Config.settings!()
-    assert config.tracker.endpoint == "https://api.linear.app/graphql"
+    assert config.tracker.endpoint == LinearConstants.graphql_endpoint()
     assert config.tracker.api_key == nil
     assert config.tracker.project_slug == nil
     assert config.workspace.root == Path.join(System.tmp_dir!(), "symphony_workspaces")
@@ -1111,6 +1113,89 @@ defmodule SymphonyElixir.WorkspaceAndConfigTest do
              "excludeTmpdirEnvVar" => false,
              "excludeSlashTmp" => false
            }
+  end
+
+  test "schema parses trello provider config into nested provider settings" do
+    previous_callback_url = System.get_env("TRELLO_WEBHOOK_CALLBACK_URL")
+    System.put_env("TRELLO_WEBHOOK_CALLBACK_URL", "https://example.test/trello/webhook")
+
+    on_exit(fn ->
+      restore_env("TRELLO_WEBHOOK_CALLBACK_URL", previous_callback_url)
+    end)
+
+    assert {:ok, settings} =
+             Schema.parse(%{
+               tracker: %{
+                 provider: "trello",
+                 trello: %{
+                   api_key: "trello-key",
+                   token: "trello-token",
+                   board_id: "board-123",
+                   webhook_callback_url: "$TRELLO_WEBHOOK_CALLBACK_URL"
+                 }
+               }
+             })
+
+    assert settings.tracker.provider == "trello"
+    assert settings.tracker.kind == "trello"
+    assert settings.tracker.trello.api_key == "trello-key"
+    assert settings.tracker.trello.token == "trello-token"
+    assert settings.tracker.trello.board_id == "board-123"
+    assert settings.tracker.board_id == "board-123"
+    assert settings.tracker.active_states == ["Ready for AI", "AI In Progress"]
+    assert settings.tracker.terminal_states == ["Done", "Failed"]
+    assert settings.tracker.trello.webhook_callback_url == "https://example.test/trello/webhook"
+    assert settings.tracker.trello.fields.owner_team == "Owner Team"
+  end
+
+  test "schema normalizes legacy flat trello tracker settings into nested config" do
+    assert {:ok, settings} =
+             Schema.parse(%{
+               tracker: %{
+                 kind: "trello",
+                 api_key: "flat-key",
+                 token: "flat-token",
+                 board_id: "board-flat",
+                 member: "me",
+                 fields: %{
+                   owner_team: "Squad"
+                 }
+               }
+             })
+
+    assert settings.tracker.provider == "trello"
+    assert settings.tracker.kind == "trello"
+    assert settings.tracker.trello.api_key == "flat-key"
+    assert settings.tracker.trello.token == "flat-token"
+    assert settings.tracker.trello.board_id == "board-flat"
+    assert settings.tracker.trello.member == "me"
+    assert settings.tracker.member == "me"
+    assert settings.tracker.trello.fields.owner_team == "Squad"
+  end
+
+  test "trello webhook app secret becomes required only when webhook callback is configured" do
+    File.write!(
+      Workflow.workflow_file_path(),
+      """
+      ---
+      tracker:
+        provider: "trello"
+        trello:
+          api_key: "trello-key"
+          token: "trello-token"
+          board_id: "board-123"
+          webhook_callback_url: "https://example.test/providers/trello/webhook"
+      ---
+      You are an agent for this repository.
+      """
+    )
+
+    WorkflowStore.force_reload()
+
+    assert {:error, {:missing_provider_setting, provider, requirement}} = Config.validate!()
+    assert provider == ProviderKind.trello()
+    assert requirement.key == :app_secret
+    assert requirement.reason == "when Trello webhook acceleration is enabled"
   end
 
   test "runtime sandbox policy resolution passes explicit policies through unchanged" do
