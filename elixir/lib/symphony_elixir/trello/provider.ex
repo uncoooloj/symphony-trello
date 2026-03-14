@@ -277,7 +277,7 @@ defmodule SymphonyElixir.Trello.Provider do
 
   defp card_priority(card, context) do
     custom_field_items = Map.get(card, "customFieldItems", [])
-    field = Enum.find(context.custom_fields, &(field_name_matches?(&1, context.fields.priority)))
+    field = Enum.find(context.custom_fields, &field_name_matches?(&1, context.fields.priority))
 
     case field do
       %{"id" => field_id} ->

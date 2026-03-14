@@ -167,12 +167,12 @@ defmodule SymphonyElixir.Config.Schema do
         |> cast_embed(:lists, with: &Lists.changeset/2)
         |> cast_embed(:fields, with: &Fields.changeset/2)
       end
-      end
+    end
 
-      embedded_schema do
-        field(:provider, :string, default: ProviderKind.to_string(ProviderKind.linear()))
-        field(:kind, :string)
-        field(:endpoint, :string, default: LinearConstants.graphql_endpoint())
+    embedded_schema do
+      field(:provider, :string, default: ProviderKind.to_string(ProviderKind.linear()))
+      field(:kind, :string)
+      field(:endpoint, :string, default: LinearConstants.graphql_endpoint())
       field(:api_key, :string)
       field(:project_slug, :string)
       field(:assignee, :string)

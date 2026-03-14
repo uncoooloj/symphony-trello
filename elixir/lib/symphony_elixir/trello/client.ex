@@ -56,9 +56,7 @@ defmodule SymphonyElixir.Trello.Client do
 
   @spec get_card_actions(String.t(), String.t()) :: response()
   def get_card_actions(card_id, filter \\ "commentCard") do
-    request(:get, "/cards/#{card_id}/actions",
-      params: %{filter: filter, limit: 1000, fields: "data,date,id,type"}
-    )
+    request(:get, "/cards/#{card_id}/actions", params: %{filter: filter, limit: 1000, fields: "data,date,id,type"})
   end
 
   @spec add_comment(String.t(), String.t()) :: response()

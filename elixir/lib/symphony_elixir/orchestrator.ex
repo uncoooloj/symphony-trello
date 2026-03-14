@@ -665,7 +665,8 @@ defmodule SymphonyElixir.Orchestrator do
       value when is_binary(value) ->
         if String.trim(value) == "", do: state, else: value
 
-      _ -> state
+      _ ->
+        state
     end
   end
 

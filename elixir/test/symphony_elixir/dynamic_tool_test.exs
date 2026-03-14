@@ -41,8 +41,7 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
     assert Jason.decode!(response["output"]) == %{
              "error" => %{
                "message" => ~s(Unsupported dynamic tool: "not_a_real_tool".),
-               "supportedTools" =>
-                 Enum.map(DynamicTool.tool_specs(), & &1["name"])
+               "supportedTools" => Enum.map(DynamicTool.tool_specs(), & &1["name"])
              }
            }
 
