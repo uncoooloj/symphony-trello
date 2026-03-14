@@ -3,8 +3,17 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
 
   alias SymphonyElixir.Codex.DynamicTool
 
-  test "tool_specs advertises the linear_graphql input contract" do
-    assert [
+  test "tool_specs advertises the generic task tools and legacy linear_graphql" do
+    tool_specs = DynamicTool.tool_specs()
+
+    assert Enum.any?(tool_specs, &(&1["name"] == "task_get"))
+    assert Enum.any?(tool_specs, &(&1["name"] == "task_move"))
+    assert Enum.any?(tool_specs, &(&1["name"] == "task_upsert_workpad"))
+    assert Enum.any?(tool_specs, &(&1["name"] == "task_set_field"))
+    assert Enum.any?(tool_specs, &(&1["name"] == "task_attach_link"))
+    assert Enum.any?(tool_specs, &(&1["name"] == "task_create_followup"))
+
+    assert Enum.any?(tool_specs, fn
              %{
                "description" => description,
                "inputSchema" => %{
@@ -16,10 +25,12 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
                  "type" => "object"
                },
                "name" => "linear_graphql"
-             }
-           ] = DynamicTool.tool_specs()
+             } ->
+               description =~ "Linear"
 
-    assert description =~ "Linear"
+             _ ->
+               false
+           end)
   end
 
   test "unsupported tools return a failure payload with the supported tool list" do
@@ -30,7 +41,8 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
     assert Jason.decode!(response["output"]) == %{
              "error" => %{
                "message" => ~s(Unsupported dynamic tool: "not_a_real_tool".),
-               "supportedTools" => ["linear_graphql"]
+               "supportedTools" =>
+                 Enum.map(DynamicTool.tool_specs(), & &1["name"])
              }
            }
 
@@ -63,6 +75,40 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
     assert response["success"] == true
     assert Jason.decode!(response["output"]) == %{"data" => %{"viewer" => %{"id" => "usr_123"}}}
     assert response["contentItems"] == [%{"type" => "inputText", "text" => response["output"]}]
+  end
+
+  test "task_get delegates to the active provider tool adapter" do
+    response =
+      DynamicTool.execute(
+        "task_get",
+        %{"itemId" => "card-123"},
+        task_get_adapter: fn arguments, _opts ->
+          assert arguments == %{"itemId" => "card-123"}
+          {:ok, %{"task" => %{"id" => "card-123", "identifier" => "TR-123"}}}
+        end
+      )
+
+    assert response["success"] == true
+    assert Jason.decode!(response["output"]) == %{"task" => %{"id" => "card-123", "identifier" => "TR-123"}}
+  end
+
+  test "generic task tools format adapter failures" do
+    response =
+      DynamicTool.execute(
+        "task_move",
+        %{"itemId" => "card-123"},
+        task_move_adapter: fn _arguments, _opts ->
+          {:error, :missing_state}
+        end
+      )
+
+    assert response["success"] == false
+
+    assert Jason.decode!(response["output"]) == %{
+             "error" => %{
+               "message" => "`task_move` requires a target `state`."
+             }
+           }
   end
 
   test "linear_graphql accepts a raw GraphQL query string" do

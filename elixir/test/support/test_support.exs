@@ -1,5 +1,6 @@
 defmodule SymphonyElixir.TestSupport do
   @workflow_prompt "You are an agent for this repository."
+  alias SymphonyElixir.Linear.Constants, as: LinearConstants
 
   defmacro __using__(_opts) do
     quote do
@@ -12,11 +13,11 @@ defmodule SymphonyElixir.TestSupport do
       alias SymphonyElixir.Config
       alias SymphonyElixir.HttpServer
       alias SymphonyElixir.Linear.Client
-      alias SymphonyElixir.Linear.Issue
       alias SymphonyElixir.Orchestrator
       alias SymphonyElixir.PromptBuilder
       alias SymphonyElixir.StatusDashboard
       alias SymphonyElixir.Tracker
+      alias SymphonyElixir.Tracker.WorkItem, as: Issue
       alias SymphonyElixir.Workflow
       alias SymphonyElixir.WorkflowStore
       alias SymphonyElixir.Workspace
@@ -93,7 +94,7 @@ defmodule SymphonyElixir.TestSupport do
       Keyword.merge(
         [
           tracker_kind: "linear",
-          tracker_endpoint: "https://api.linear.app/graphql",
+          tracker_endpoint: LinearConstants.graphql_endpoint(),
           tracker_api_token: "token",
           tracker_project_slug: "project",
           tracker_assignee: nil,

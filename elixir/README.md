@@ -13,15 +13,15 @@ This directory contains the current Elixir/OTP implementation of Symphony, based
 
 ## How it works
 
-1. Polls Linear for candidate work
+1. Polls the configured tracker provider for candidate work
 2. Creates a workspace per issue
 3. Launches Codex in [App Server mode](https://developers.openai.com/codex/app-server/) inside the
    workspace
 4. Sends a workflow prompt to Codex
 5. Keeps Codex working on the issue until the work is done
 
-During app-server sessions, Symphony also serves a client-side `linear_graphql` tool so that repo
-skills can make raw Linear GraphQL calls.
+During app-server sessions, Symphony serves provider-aware dynamic tools for tracker operations.
+The legacy `linear_graphql` tool is still available for existing Linear workflows.
 
 If a claimed issue moves to a terminal state (`Done`, `Closed`, `Cancelled`, or `Duplicate`),
 Symphony stops the active agent for that issue and cleans up matching workspaces.
@@ -30,18 +30,20 @@ Symphony stops the active agent for that issue and cleans up matching workspaces
 
 1. Make sure your codebase is set up to work well with agents: see
    [Harness engineering](https://openai.com/index/harness-engineering/).
-2. Get a new personal token in Linear via Settings → Security & access → Personal API keys, and
-   set it as the `LINEAR_API_KEY` environment variable.
+2. Configure the tracker credentials needed by your chosen provider.
+   - Linear: create a personal API token in Linear and set `LINEAR_API_KEY`.
+   - Trello: set `TRELLO_API_KEY`, `TRELLO_APP_SECRET`, `TRELLO_TOKEN`, and `TRELLO_BOARD_ID`.
 3. Copy this directory's `WORKFLOW.md` to your repo.
 4. Optionally copy the `commit`, `push`, `pull`, `land`, and `linear` skills to your repo.
    - The `linear` skill expects Symphony's `linear_graphql` app-server tool for raw Linear GraphQL
      operations such as comment editing or upload flows.
 5. Customize the copied `WORKFLOW.md` file for your project.
    - To get your project's slug, right-click the project and copy its URL. The slug is part of the
-     URL.
+     URL when using Linear.
    - When creating a workflow based on this repo, note that it depends on non-standard Linear
      issue statuses: "Rework", "Human Review", and "Merging". You can customize them in
      Team Settings → Workflow in Linear.
+   - For Trello, start from [`WORKFLOW.trello.md`](./WORKFLOW.trello.md) and run `mix trello.bootstrap`.
 6. Follow the instructions below to install the required runtime dependencies and start the service.
 
 ## Prerequisites
@@ -88,8 +90,9 @@ Minimal example:
 ```md
 ---
 tracker:
-  kind: linear
-  project_slug: "..."
+  provider: linear
+  linear:
+    project_slug: "..."
 workspace:
   root: ~/code/workspaces
 hooks:
@@ -127,7 +130,11 @@ Notes:
   `git clone ... .` there, along with any other setup commands you need.
 - If a hook needs `mise exec` inside a freshly cloned workspace, trust the repo config and fetch
   the project dependencies in `hooks.after_create` before invoking `mise` later from other hooks.
-- `tracker.api_key` reads from `LINEAR_API_KEY` when unset or when value is `$LINEAR_API_KEY`.
+- `tracker.provider` chooses the tracker integration. Supported values are `linear`, `trello`, and `memory`.
+- `tracker.kind` is still accepted as a backward-compatible alias for `tracker.provider`.
+- `tracker.linear.api_key` reads from `LINEAR_API_KEY` when unset or when value is `$LINEAR_API_KEY`.
+- `tracker.trello.api_key`, `tracker.trello.app_secret`, and `tracker.trello.token` can resolve from `TRELLO_API_KEY`, `TRELLO_APP_SECRET`, and `TRELLO_TOKEN`.
+- The Trello bootstrap task creates `Repo`, `Priority`, `Task Type`, `Complexity`, `Execution Mode`, `Base Branch`, `Owner Team`, `PR URL`, `Run ID`, and `Last Status`.
 - For path values, `~` is expanded to the home directory.
 - For env-backed path values, use `$VAR`. `workspace.root` resolves `$VAR` before path handling,
   while `codex.command` stays a shell command string and any `$VAR` expansion there happens in the
