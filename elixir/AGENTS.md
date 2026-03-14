@@ -32,6 +32,23 @@ Run targeted tests while iterating, then run full gates before handoff.
 make all
 ```
 
+Minimum handoff quality bar before saying a change is ready for user testing:
+
+- Run `mix compile --warnings-as-errors`.
+- Run `mix test`.
+- Run the task-specific smoke path for the feature touched.
+- If `dialyzer` is included in `make all` or otherwise practical for the change, run it too.
+
+Examples of required smoke validation:
+
+- Trello/bootstrap/config changes: `mix trello.bootstrap`
+- Runtime startup changes: `mix build` and start the app path affected
+- Prompt/workflow/config loading changes: exercise the relevant `WORKFLOW.md` path
+
+Do not tell the user a change is "ready to test" or "done" until the relevant gates above pass.
+If any gate cannot be run, say that explicitly and say why.
+Compile-only success is not enough for tracker/provider integrations.
+
 ## Required Rules
 
 - Public functions (`def`) in `lib/` must have an adjacent `@spec`.
